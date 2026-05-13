@@ -1,0 +1,139 @@
+\documentclass[12pt,a4paper]{report}
+
+% --- Packages ---
+\usepackage[utf8]{inputenc}  
+\usepackage{graphicx}         
+\usepackage{caption}        
+\usepackage{subcaption}
+\usepackage{booktabs}   
+\usepackage{geometry} 
+\usepackage{setspace} 
+\usepackage{parskip}
+\usepackage{xcolor}
+\usepackage{courier}
+\usepackage{listings}
+\usepackage{tocloft} 
+\usepackage{enumitem}
+\usepackage{float}
+
+% --- Bibliography ---
+\usepackage[
+    style=numeric,
+    sorting=none,
+    backend=biber,
+    isbn=false,
+    doi=false,
+    url=true
+]{biblatex}
+\addbibresource{references.bib}
+\DeclareFieldFormat{note}{#1}
+\usepackage{hyperref}   
+\usepackage{xurl} 
+
+% --- Layout ---
+\geometry{a4paper, margin=1in}
+\onehalfspacing
+\setlength{\parskip}{1em}  
+\setlength{\parindent}{0pt} 
+
+% --- Code Snippets Style ---
+\lstdefinestyle{commandstyle}{
+    basicstyle=\small\ttfamily,
+    breaklines=true,                 
+    frame=single,
+    backgroundcolor=\color{gray!5},
+    showstringspaces=false,          
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    commentstyle=\color{green!50!black}\itshape,
+    captionpos=t
+}
+
+\renewcommand{\lstlistingname}{Code}
+
+\begin{document}
+\sloppy
+
+% -----------------------
+% Title Page
+% -----------------------
+\begin{titlepage}
+    \centering
+    \includegraphics[width=0.5\linewidth]{figures/ntu_logo.png}
+    \vspace{1cm}
+    
+    {\Large \textbf{Nanyang Technological University}}\\[3cm]
+    {\LARGE \textbf{CI/CD for Decoupled Automatic Speech Recognition System}}\\[3cm]
+    {\large \textbf{Sih Jia Qi}}\\
+    {\large (U2321900L)}\\[2.5cm]
+    \textbf{Project Supervisor:} Prof Chng Eng Siong\\[0.5cm]
+    \textbf{Examiner:} Prof Yufei Tao\\
+    \vfill
+    College of Computing and Data Science \\
+    Academic Year 2025/2026
+\end{titlepage}
+\newpage
+
+% -----------------------
+% Formal Title Page
+% -----------------------
+\begin{titlepage}
+\begin{center}
+    {\Large \textbf{Nanyang Technological University}}\\[4.5cm]
+    {\large \textbf{CCDS25-0119}}\\[0.5cm]
+    {\LARGE \textbf{CI/CD for Decoupled Automatic Speech Recognition System}}\\[4.5cm]
+    Submitted in Partial Fulfillment of the Requirements\\
+    for the Degree of Bachelor of Computing of the\\
+    Nanyang Technological University\\[3cm]
+    by\\[0.5cm]
+    \textbf{Sih Jia Qi}\\
+    (U2321900L) \\
+    \vfill
+    College of Computing and Data Science\\
+    Academic Year 2025/2026
+\end{center}
+\end{titlepage}
+
+% -----------------------
+% Front Matter
+% -----------------------
+\chapter*{Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+\input{abstract}
+\newpage
+
+\chapter*{Acknowledgements}
+\addcontentsline{toc}{chapter}{Acknowledgements}
+\input{acknowledgement}
+\newpage
+
+\tableofcontents
+\newpage
+\listoffigures
+\newpage
+\listoftables
+\newpage
+
+% -----------------------
+% Chapters
+% -----------------------
+\chapter{Introduction}
+\input{chapter1}
+\chapter{Literature Review}
+\input{chapter2}
+\chapter{Analysis and Design Approach}
+\input{chapter3}
+\chapter{Detailed Implementation}
+\input{chapter4}
+\chapter{Conclusion and Future Work}
+\input{chapter5}
+
+% -----------------------
+% Bibliography and Appendix
+% -----------------------
+\printbibliography[title={References}]
+
+\appendix
+\input{appendix}
+
+\end{document}

@@ -1,0 +1,63 @@
+\section{Background}
+Automatic Speech Recognition (ASR) systems, which convert human speech into text, have become essential for voice-driven applications, including virtual assistants, call transcription, and emergency response systems. In multilingual environments like Singapore, ASR systems face additional challenges due to frequent code-switching and the presence of multiple languages in a single utterance. The NTU Speech Lab has developed a multilingual ASR system. The lab trains its own acoustic and language models, compiles them into a binary model format, and integrates them into a Python and library-based application for speech transcription. This allows the system to support English, Mandarin, Malay, and Singlish \cite{aisingapore}. As reported by \textit{The Straits Times}, the transcription model by NTU Speech Lab is already being used in clinical settings and is undergoing trials with the Singapore Civil Defence Force (SCDF) \cite{straitstimes}.
+
+Over the years, students have contributed to deploying and improving the ASR system, initially as a tightly-coupled architecture, where all components communicate directly \cite{ntu_dr}. In the earlier system architecture, the master and worker pods relied on synchronous WebSocket communication and were closely interconnected. Important runtime information, including audio data and worker status, was maintained within these components, resulting in strong interdependencies across the system. To address these limitations, a decoupled architecture was later introduced, separating master and worker components, externalising state management, and incorporating automated fault detection and dynamic scaling mechanisms.
+
+\section{Problem Statement}
+The shift to a decoupled architecture adds complexity in managing and deploying multiple independent services. Deployment pipelines designed for a tightly-coupled system are inadequate, as they need to coordinate services like Redis and RabbitMQ alongside the master and worker services. 
+
+Managing the configuration and deployment of each service increases the risk of human error. This slows development and adds operational complexity as more components require monitoring and maintenance.
+
+Additionally, the system lacks integrated security checks for container images and deployment artifacts, making it vulnerable to attacks and misconfigurations. Furthermore, audio data and its metadata, including transcriptions and model information, are not automatically archived, limiting future research and experiments.
+
+\section{Objectives and Scope}
+The primary objective of this project is to design and implement a robust DevOps pipeline for the decoupled Automatic Speech Recognition (ASR) system. The project addresses the limitations of the current manual deployment process, which lacks automated testing, integrated security verification, and comprehensive system observability. Without automation, the build and deployment processes become highly time-consuming and require significant manual effort, which can slow down software delivery and increase the risk of human errors during releases. By adopting modern cloud-native and GitOps practices, the system can achieve more reliable, automated, and scalable software delivery.
+
+\subsection{In Scope}
+The scope of this project includes the following components:
+\begin{itemize}
+    \item \textbf{Automated CI/CD Pipeline:} Automation of code validation, container image building, and deployment processes.
+    \item \textbf{Security Integration:} Integration of automated vulnerability scanning, dependency management, and secure handling of sensitive configurations.
+    \item \textbf{GitOps-Based Deployment:} Deployment is performed using Argo CD and Helm, with Git serving as the single source of truth.
+    \item \textbf{Controlled Releases:} Implementation of progressive deployment strategies to enable gradual and safe software rollouts.
+    \item \textbf{Metadata Management:} Automated storage of audio metadata for durability and future analysis.
+    \item \textbf{System Observability:} Provision of monitoring and metrics collection to support performance tracking and operational visibility.
+\end{itemize}
+
+\subsection{Out of Scope}
+\begin{itemize}
+    \item Improvements in speech recognition accuracy or language coverage.
+    \item Development of frontend or client-side user interfaces.
+    \item Improvements to the decoupled ASR application architecture.
+\end{itemize}
+
+\section{Significance and Contributions}
+
+\begin{figure}[htbp]
+    \centering    \includegraphics[width=\textwidth, height=0.8\textheight, keepaspectratio]{figures/cicd_framework.png}
+    \caption{Proposed CI/CD Framework}
+    \label{fig:cicd_framework}
+\end{figure}
+
+This project delivers a DevOps and cloud deployment framework for the decoupled ASR system, ensuring that transcription services and models can be reliably built, deployed, updated, and maintained. The framework is essential for real-world applications such as healthcare clinics and emergency response, by enabling developers to safely deploy and manage ASR models in environments where reliability and uptime are critical. The key contributions of this project are:
+
+\begin{itemize}
+    \item \textbf{End-to-End Automated CI/CD Pipeline:} Developed a fully automated workflow using GitHub Actions to manage the ASR software delivery lifecycle, including automated code validation, container image building, and publishing to the container registry. Pipeline failures trigger immediate GitHub notifications, providing rapid feedback to developers.
+    \item \textbf{Secure Deployments:} Implemented a multi-layer security verification framework with automated vulnerability and misconfiguration scanning of container images, source code, and configuration filesy using Trivy \cite{aquasec_trivy}. Scanning results are transformed into structured markdown tables for easy review. Dependencies are continuously updated using Dependabot \cite{dependabot_docs}, and sensitive data, including service credentials (e.g., Redis passwords and RabbitMQ authentication details, container registry credentials), are securely managed using Bitnami Sealed Secrets.
+    \item \textbf{GitOps-based Deployment:} Implemented automated continuous deployment using Argo CD and Helm, where the cluster automatically reconciles system state defined in Git. Application versions are updated dynamically based on registry changes with Argo CD Image Updater. 
+    \item \textbf{Multi-Environment Setup:} Designed consistent development and production environments to enable safe testing, debugging, and validation of new features before promoting changes to production.
+    \item \textbf{Controlled Release Strategies:} Adopted canary deployment to enable gradual rollouts and rapid rollback in case of failures.
+    \item \textbf{Dynamic Resource Scaling:} Enabled automatic scaling at both application and infrastructure levels, allowing the system to adjust workload capacity and underlying compute resources based on demand.
+    \item \textbf{Automated Transcription Metadata Management:} Implemented automatic storage of transcription metadata, including task ids and model information, to support traceability and future analysis.
+    \item \textbf{System Observability and Performance Monitoring:} Prometheus is used for metric collection and Grafana for visualisation to monitor system performance, including resource utilisation, throughput, latency, and error rates.
+    \item \textbf{Detailed Comments and Documentation:} Provided comprehensive code comments, structured documentation to support future development, extension, and troubleshooting.
+\end{itemize}
+
+\section{Report Organisation}
+This report is organised to provide a clear and logical flow from the background of the project to its design, implementation, and evaluation. Each chapter focuses on a specific aspect of the work:
+\begin{itemize}
+    \item \textbf{Chapter 1: Introduction:} Introduces the NTU Speech Lab ASR system, its limitations, and the motivation for a modern CI/CD pipeline, along with the project’s objectives, scope, and contributions.  
+    \item \textbf{Chapter 2: Literature Review:} Reviews relevant research and technologies, including ASR systems, CI/CD practices, GitOps workflows, cloud infrastructure, security, and monitoring.  
+    \item \textbf{Chapter 3: Analysis and Design:} Analyses the decoupled ASR architecture and defines requirements for a reliable CI/CD workflow.  
+    \item \textbf{Chapter 4: Implementation:} Describes the system implementation, including infrastructure setup, CI/CD automation, deployment, security, metadata management, monitoring, and release strategies, supported by screenshots and code snippets.  
+    \item \textbf{Chapter 5: Conclusion and Future Work:} Summarises the project outcomes, evaluates the effectiveness of the CI/CD pipeline, and outlines potential future improvements.\end{itemize}

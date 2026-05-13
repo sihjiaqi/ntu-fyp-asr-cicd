@@ -1,0 +1,85 @@
+\section{Current System Architecture} \label{sec:system_implementation}
+The current ASR system adopts a decoupled microservices architecture, where the master and worker components communicate asynchronously through RabbitMQ message queues rather than direct WebSocket connections. This message-based communication removes the need for services to communicate with each other directly. Instead, tasks are placed in queues and processed by worker components independently, allowing the system to distribute workloads more efficiently.
+
+As illustrated in Figure \ref{fig:asr_system_arch}, when a transcription request is received, the Live Processing Service (master pod) publishes the task to a queue, where worker pods consume it, process the audio, and return the results through a separate results queue. This message-driven approach enables independent scaling of worker pods and improves system resilience by preventing direct service dependencies.
+
+Application state is persisted in Redis, ensuring that essential task information and session data are retained in the event of pod failures. System health and pod status are monitored using the Kubernetes Dashboard. In addition, Horizontal Pod Autoscaler (HPA) and a dynamic Worker Manager service automatically scale master and worker pods based on traffic and workload, optimising resource utilisation while minimising manual intervention \cite{edmund_ntu}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1.0\textwidth]{figures/asr_system_arch.png}
+    \caption{System Architecture of Decoupled ASR}
+    \label{fig:asr_system_arch}
+\end{figure}
+
+\section{Challenges and Proposed Solution}
+
+\subsection{Manual Software Integration and Quality Assurance}
+As the ASR system scales, manually validating code changes and ensuring software quality becomes increasingly impractical and error-prone. Without automated validation, issues such as software bugs, insecure dependencies, and configuration errors may go undetected and propagate into production, leading to service disruptions or security vulnerabilities.
+
+\textbf{Proposed Solution: Implementation of a Continuous Integration (CI) Pipeline}
+\begin{itemize}
+    \item \textbf{GitHub Actions:} To address this, a CI pipeline (Figure \ref{fig:ci_design}) is introduced using GitHub Actions to automate the process of code validation, security scanning, containerisation, and artifact publishing. The pipeline enforces a consistent validation process for every code change, ensuring that only tested and verified updates are integrated into the system.
+    \item \textbf{Environment-specific Validation:} The pipeline also incorporates environment-specific validation strategies to balance rapid development in the development branch with stricter controls for production releases. For instance, the development branch prioritises faster feedback through lightweight checks, while the production branch enforces additional security scanning and image validation steps before deployment.
+    \item \textbf{Readable Security Scan Results:} To improve the usability of security scan results, a conversion process is proposed to transform Trivy outputs into more readable formats. By default, Trivy generates results in JSON format, which can be difficult to interpret directly. To address this, scan results are processed and converted into structured formats such as tables, allowing vulnerabilities and misconfigurations to be more easily reviewed and understood. Further implementation details are discussed in Chapter~\ref{chap:markdown_conversion_implementation}.
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1.0\textwidth]{figures/ci_design.png}
+    \caption{Continuous Integration (CI) Pipeline Design}
+    \label{fig:ci_design}
+\end{figure}
+
+\subsection{Inconsistent and Manual Deployment Processes}
+The existing decoupled ASR architecture relied on manual deployment using commands such as \texttt{helm install} or \texttt{helm upgrade} to apply changes across Kubernetes environments. This introduces a higher risk of configuration inconsistencies between environments, especially when managing multiple microservices. As the system grows in scale, this workflow becomes less sustainable and more prone to human error.
+
+\textbf{Proposed Solution: Adoption of a GitOps-Based Deployment Strategy} \\
+The adopted deployment strategy is illustrated in Figure \ref{fig:cd_design}. Git serves as the single source of truth for all Kubernetes configurations. Deployment resources are defined using Helm charts, which provide a modular framework for reusing standardised templates across different environments.
+
+Argo CD is used to continuously monitor the repository and synchronise the cluster state with the repository, reducing the need for manual deployment steps. To further enhance automation, Argo CD Image Updater is integrated into the GitOps workflow. Newly built images uploaded to GHCR are automatically detected and propagated to the deployment configuration, allowing the system to stay up to date without requiring manual intervention. Refer to Chapter~\ref{chap:deployment_implementation} for further implementation details.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1.0\textwidth]{figures/cd_design.png}
+    \caption{Continuous Delivery (CD) Pipeline Design}
+    \label{fig:cd_design}
+\end{figure}
+
+\subsection{Increased Security Risks in a Distributed Architecture}
+While the decoupled ASR architecture improves scalability and modularity, it also introduces additional security challenges due to the increased number of services, dependencies, and configuration artifacts. In the current implementation, secrets are stored in plaintext environment files, which can be vulnerable if improperly managed. Furthermore, as the system is intended for public use and potential collaboration with external stakeholders such as the Singapore Civil Defence Force (SCDF) \cite{yahoo_scdf}, strong security controls are essential.
+
+\textbf{Proposed Solution: Continuous Security Scanning and Dependency Management}
+\begin{itemize}
+    \item \textbf{Trivy:} Trivy’s automated vulnerability and misconfiguration scanning are incorporated into the CI pipeline to identify potential risks in both application code and deployment configurations. This helps ensure that security issues are detected and addressed early before reaching production.
+    \item \textbf{GitHub Dependabot: } Automated dependency management is implemented using GitHub Dependabot to keep software libraries up to date and secure. Since the project codebase is hosted on GitHub, it automatically detects outdated dependencies and proposes updates as pull requests. 
+
+    Additionally, grouped PRs are created to consolidate related fixes and updates, reducing the number of individual PRs to simplify review and testing.
+    \item \textbf{Bitnami Sealed Secrets:} As the system follows a Git-based workflow, encrypting secrets before committing them to the repository is essential to prevent accidental exposure. Bitnami Sealed Secrets is used to protect sensitive information, ensuring that encrypted secrets stored in Git can only be decrypted within the Kubernetes environment at runtime.
+\end{itemize}
+
+\subsection{High Deployment Risk in Direct Production Releases}
+The current decoupled ASR system does not enforce a clear separation between development and production environments, resulting in updates being deployed directly to production. This introduces significant risk, as any undetected issues could immediately affect all users. This is especially important in real-time translation systems, where errors, reduced performance, or increased response time can directly impact user experience.
+
+\textbf{Proposed Solution: Canary Deployment with Progressive Rollout} \\
+To reduce deployment risk, Argo Rollouts is used to implement a canary deployment strategy. In this approach, a new version is gradually introduced by directing a portion of user traffic to the updated deployment, while the remaining traffic continues to be handled by the stable version. This allows the system’s behaviour to be monitored under real-world conditions before proceeding with a full rollout.
+
+\subsection{Asynchronous Metadata Synchronisation}
+The ASR system generates valuable transcription metadata, including task ID, timestamps, model information, and transcription outputs. If this data is stored only within transient application components, it may be lost in the event of system failures, or restarts.
+
+\textbf{Proposed Solution: Storing Metadata Asynchronously Using Durable Cloud Storage} \\
+To mitigate this, Amazon S3 is selected as the storage platform due to its durability, scalability and support for long-term data retention \cite{aws_s3_product}. This ensures that transcription metadata is securely preserved outside the application environment.
+
+To maintain low latency during inference, the metadata storage process is decoupled from the main request-response workflow and executed asynchronously, preventing any impact on real-time transcription performance.
+
+\subsection{Inadequate Monitoring}
+The current ASR system relies primarily on basic Kubernetes-level monitoring, which is insufficient for managing a distributed system made up of multiple services \cite{edmund_ntu}. Without centralised observability, it can be challenging and time-consuming to detect performance bottlenecks or diagnose system failures across components.
+
+\textbf{Proposed Solution: Centralised Monitoring and Observability} \\
+To address this gap, a centralised monitoring and visualisation framework is proposed. System metrics across various components, including application services, infrastructure resources, and deployment processes are collected using Prometheus and visualised through Grafana dashboards. This allows continuous monitoring of system performance and health.
+
+\subsection{Detailed Comments and Documentation}
+Given the complexity of the ASR platform, which consists of multiple interconnected components and deployment workflows, maintainability is a key consideration. Without proper documentation, understanding system behaviour and making modifications can become challenging, especially for new developers.
+
+\textbf{Proposed Solution: Structured Documentation and Code Comments} \\
+To address this, comprehensive documentation is maintained to describe system architecture, deployment processes, and operational procedures. README files are provided for each directory to clearly explain the purpose, file structure, setup and testing of different components. In addition, clear and structured comments are included within configuration files and scripts to improve readability and facilitate future development and maintenance.

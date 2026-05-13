@@ -1,0 +1,21 @@
+\section{Tech Stack}
+\begin{table}[H]
+\centering
+\caption{Tech Stack Used}
+\label{table:tech_stack}
+\begin{tabular}{|l|p{9cm}|}
+\hline
+\textbf{Component} & \textbf{Tools/Framework} \\ \hline
+CI/CD Pipeline \& GitOps & GitHub Actions, ArgoCD, Argo Image Updater, Helm \\ \hline
+Containerisation \& Orchestration & Docker, Kubernetes (AWS EKS) \\ \hline
+Container Registry & GHCR, AWS ECR \\ \hline
+Messaging \& Decoupling & RabbitMQ \\ \hline
+State Coordination & Redis \\ \hline
+Storage & AWS EFS (shared model storage), AWS S3 (transcription metadata archival), AWS EBS (Redis, RabbitMQ) \\ \hline
+Cloud Infrastructure & AWS (EKS, EC2 node groups, VPC, IAM/IRSA, Load Balancer, S3, EFS, EBS, ECR) \\ \hline
+Monitoring \& Observability & Prometheus, Grafana \\ \hline
+Deployment Strategy & Canary Argo Rollouts, Ingress \\ \hline
+Security & Trivy (security scanning), Bitnami Sealed Secrets,IRSA \\ \hline
+Dependency Management & GitHub Dependabot \\ \hline
+\end{tabular}
+\end{table}

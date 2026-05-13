@@ -1,0 +1,30 @@
+\section{Cloud Infrastructure Requirements}
+The following table outlines the comprehensive cloud infrastructure requirements for the decoupled ASR system.
+
+\begin{table}[H]
+\centering
+\caption{Detailed Cloud Infrastructure and Resource Requirements}
+\label{table:infrastructure}
+\small
+\begin{tabular}{|l|l|p{7cm}|}
+\hline
+\textbf{Layer} & \textbf{Component} & \textbf{Purpose} \\ \hline
+Container Platform & AWS EKS Cluster & Runs Kubernetes workloads for ASR services \\ \hline
+Networking & AWS VPC and Subnets & Provides a logically isolated network environment with public and private subnets \\ \cline{2-3} 
+ & AWS Load Balancer & Primary entry point for external client traffic \\ \cline{2-3} 
+ & NGINX Ingress Controller & Manages HTTP/HTTPS routing rules \\ \cline{2-3} 
+ & Security Groups & Virtual firewall to control inbound/outbound traffic \\ \hline
+Compute & EC2 Worker Nodes & Compute for Worker Manager, Worker, Redis, RabbitMQ, and server pods \\ \hline
+Application & Worker Manager Pods & Job dispatching, task scheduling and monitoring \\ \cline{2-3} 
+ & Worker Pods & Scalable speech transcription processing \\ \cline{2-3} 
+ & Server Pod & Client-facing ASR service/API endpoint \\ \hline
+Data \& Messaging & Redis Pod & In-memory state tracking \\ \cline{2-3} 
+ & RabbitMQ Pod & Transcription task and result queue \\ \hline
+Storage & AWS S3 & Transcription metadata archival (task\_id/timestamp/model/transcription) \\ \cline{2-3} 
+ & AWS EFS & Shared model storage mounted by workloads \\ \cline{2-3} 
+ & AWS EBS & Block storage for stateful workloads (Redis/RabbitMQ PVCs) \\ \hline
+Access Control & AWS IAM + IRSA & Pod-level AWS permissions (S3 upload) \\ \hline
+Management & Metrics Server & Collects resource metrics for HPA \\ \hline
+\end{tabular}
+\label{tab:eks_resources}
+\end{table}

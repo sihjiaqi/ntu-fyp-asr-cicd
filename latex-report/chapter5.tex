@@ -1,0 +1,19 @@
+\section{Conclusion}
+This project successfully designed and implemented a secure, automated CI/CD and GitOps framework for the NTU Speech Lab’s decoupled ASR system. By integrating tools such as GitHub Actions, Argo CD, and Argo Rollouts, the pipeline streamlines development and deployment, reduces human errors, and ensures consistent behaviour across environments. Automated dependency management, secret handling, and monitoring further strengthen security and reliability.
+
+For the lab’s multilingual transcription and translation system, the framework enables continuous updates to models and services without disrupting ongoing operations. Controlled release strategies, including canary and progressive deployments, allow new features to be tested safely while maintaining service stability. In addition, autoscaling mechanisms including HPA and CA dynamically adjust compute resources at both the pod and infrastructure levels, ensuring efficient resource utilisation and sustained performance under varying workloads.
+
+Real-time performance insights provided by Prometheus and Grafana simplify maintenance and troubleshooting. As a result, the system can better support ongoing research and facilitate the deployment of multilingual transcription services in real-world applications.
+
+\section{Future Work}
+
+\subsection{Transition to Infrastructure as Code (IaC) with Terraform}
+While the current EKS cluster and AWS resources were provisioned through a combination of the AWS Console and CLI, future iterations should adopt Terraform to manage infrastructure as code. This would allow the required AWS instances to be defined in version-controlled configuration files. Implementing Terraform would improve infrastructure reproducibility, simplify environment replication, and ensure that all changes are defined as code for peer review \cite{geeks_terraform}.
+
+\subsection{Automated SLO-Gated Rollbacks}
+The current Argo Rollouts implementation uses time-based pauses to manage canary releases. A valuable future enhancement would be the integration of Automated Analysis Templates that connect directly to Prometheus metrics \cite{argo_rollouts_analysis}. By defining specific Service Level Objectives (SLOs) such as maximum allowable error rates or latency thresholds, Argo Rollouts could perform real-time health checks. If a new release violates these SLOs during the canary phase, the system would trigger an instantaneous, automated rollback without requiring manual developer intervention.
+
+\subsection{Conflict from Reuse of Task Identifiers}
+The current ASR system allows multiple clients to reuse the same \texttt{task\_id}, which can lead to conflicts in message routing and state management. When different clients publish and consume messages under the same identifier, it may result in mixed outputs, unexpected session termination, and inconsistent behaviour, especially in a distributed environment with multiple server instances.
+
+To address this, a distributed locking mechanism can be introduced to ensure that each \texttt{task\_id} is associated with only one active session at any given time. By enforcing exclusive access through a shared lock, the system prevents cross-client interference and maintains consistency across multiple server instances.

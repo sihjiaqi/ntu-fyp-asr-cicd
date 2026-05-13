@@ -1,0 +1,575 @@
+\section{System Implementation Overview}
+This chapter presents the implementation of the CI/CD pipeline, GitOps-based deployment, security mechanisms, and monitoring infrastructure for the decoupled Automatic Speech Recognition (ASR) system. The implementation focuses on automating software delivery, strengthening system security, and improving observability of deployed services.
+
+The CI pipeline is implemented using GitHub Actions to automate code validation, vulnerability scanning, container image building, and artifact publishing. Deployment follows a GitOps model using Argo CD, which continuously synchronises the desired application state defined in the Git repository with the Kubernetes cluster. Container images are stored in GitHub Container Registry (GHCR), while automated image updates are handled using Argo CD Image Updater.
+
+The system is deployed on a Kubernetes cluster hosted on Amazon EKS. Monitoring and observability are implemented using Prometheus and Grafana to provide real-time insights into system performance and resource usage.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1.0\textwidth]{figures/workflow_sequence.png}
+    \caption{Sequence Diagram of CI/CD Workflow}
+    \label{fig:workflow_sequence}
+\end{figure}
+
+Figure \ref{fig:workflow_sequence} illustrates the overall workflow. When developers or Dependabot update the repository, GitHub Actions automatically triggers the CI pipeline where validation and security checks are performed before container images are built and published. In the development branch, Trivy performs filesystem scans to quickly detect dependency vulnerabilities, while the production branch performs container image scans to validate deployment artifacts.
+
+Once validated, the continuous delivery process is managed through two primary synchronisation paths, as illustrated in Figure \ref{fig:cd_design}:
+
+\begin{enumerate}[label=\alph*)]
+\item \textbf{Automated Image Updates:} The Argo CD Image Updater detects changes in the GitHub Container Registry (GHCR) when a new image tag is pushed. It then updates the image tag within the Argo CD Application parameters, which triggers Argo CD to synchronise these changes directly to the Kubernetes cluster.
+    
+\item \textbf{Configuration Updates:} Any manual or automated changes made directly to the GitHub repository are detected by Argo CD through its tracking of the \textit{Desired State}. Upon detection, Argo CD synchronises these configuration changes to the Kubernetes application to ensure the live environment matches the repository.
+\end{enumerate}
+
+\section{Continuous Integration with GitHub Actions}
+The CI pipeline is implemented using GitHub Actions, with workflow configurations defined in YAML files located within the \texttt{.github/workflows/} directory. The pipeline (Code \ref{lst:pipeline_triggers}), is configured to trigger on code changes to the \texttt{jiaqi-development} and \texttt{jiaqi-production} branches, as well as on pull requests targeting these branches. The \texttt{workflow\_dispatch} event is included to allow manual triggers, and path-based filtering ensures that only relevant changes trigger the pipeline to prevent unnecessary executions. Appendix \ref{app:gitub_actions_script} shows selected excerpts from the GitHub Actions workflow. The complete workflow is available in the repository at \texttt{.github/workflows/decoding-sdk-ci.yml}.
+
+\begin{lstlisting}[style=commandstyle, caption={CI/CD Pipeline Workflow Triggers}, label={lst:pipeline_triggers}]
+name: CI/CD Pipeline
+on:
+  push:
+    branches: [jiaqi-development, jiaqi-production]
+    paths:
+      - 'decoding-sdk/src/**'
+      - 'decoding-sdk/helm-chart/**'
+      - '.github/workflows/**'
+      - 'decoding-sdk/**/*.Dockerfile'
+  pull_request:
+    branches: [jiaqi-development, jiaqi-production]
+    paths:
+      - 'decoding-sdk/src/**'
+      - 'decoding-sdk/helm-chart/**'
+      - '.github/workflows/**'
+      - 'decoding-sdk/**/*.Dockerfile'
+  workflow_dispatch: ...
+\end{lstlisting}
+
+Figure \ref{fig:github_actions_ui} illustrates a successful workflow run. The details of each job and its corresponding steps can be viewed under the GitHub Actions tab, along with the generated Trivy scan results stored as artifacts.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/github_actions_ui.png}
+    \caption{Successful GitHub Actions Workflow Run}
+    \label{fig:github_actions_ui}
+\end{figure}
+
+\subsection{GitHub Actions Workflow}
+The workflow consists of four main jobs:
+\begin{itemize}
+    \item \textbf{detect-changes}: Detects whether application code or Dockerfiles changed.
+    \item \textbf{lint}: Runs Python and YAML linting.
+    \item \textbf{security-scan}: Runs Trivy configuration and filesystem scans.
+    \item \textbf{build}: Builds Docker images, optionally scans images using Trivy (for production), and pushes them to GHCR.
+\end{itemize}
+
+\subsection{Change Detection Mechanism}
+A change detection mechanism is implemented using \texttt{dorny/path-filter} to determine whether application-related files have been modified. If no relevant changes are detected, resource-intensive stages such as container image builds are skipped, improving overall pipeline efficiency (Code \ref{lst:change_detection}).
+
+\begin{lstlisting}[style=commandstyle, caption={Change Detection Workflow Using Paths Filter}, label={lst:change_detection}]
+jobs:
+  detect-changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      application: ${{ steps.filter.outputs.application }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            application:
+              - 'decoding-sdk/src/**'
+              - 'decoding-sdk/**/Dockerfile'
+              - 'decoding-sdk/**/*.Dockerfile'
+\end{lstlisting}
+
+\subsection{Code Quality Validation (Linting)}
+Python files are validated using \texttt{flake8}, executed in two modes:
+\begin{enumerate}
+    \item \textbf{Strict mode}: Detects critical errors, including E9, F63, F7, and F82, which can break functionality.
+    \item \textbf{Reporting mode (\texttt{--exit-zero})}: Generates code quality metrics such as complexity and line length without failing the build.
+\end{enumerate}
+
+\texttt{Yamllint} is applied with a relaxed profile to Helm chart files and GitHub workflow configurations. As the system is under active development, Linting and Trivy steps use the \texttt{continue-on-error: true} flag to highlight issues without breaking the pipeline.
+
+\begin{lstlisting}[style=commandstyle, caption={Python and YAML Linting Configuration in GitHub Actions}, label={lst:linting}]
+- name: Lint Python files
+  run: |
+    flake8 decoding-sdk/src --select=E9,F63,F7,F82
+    flake8 decoding-sdk/src --exit-zero --max-complexity=10 --max-line-length=127
+  continue-on-error: true
+
+- name: Lint YAML files
+  run: |
+    for target in "decoding-sdk/helm-chart/Chart.yaml" "decoding-sdk/helm-chart/values*.yaml" ".github/workflows/"; do
+      yamllint -d "$CONFIG" $target
+    done
+  continue-on-error: true
+\end{lstlisting}
+
+\section{Security Scanning Implementation}
+
+\subsection{Configuration Scanning}
+Configuration scans are performed on infrastructure and deployment files (Helm charts, Dockerfiles, and GitHub workflows) to identify misconfigurations. The scan focuses on CRITICAL and HIGH severity issues to prioritise significant security risks and minimise noise (Code \ref{lst:trivy_config}).
+
+\begin{lstlisting}[style=commandstyle, caption={Configuration Vulnerability Scanning with Trivy}, label={lst:trivy_config}]
+- name: Trivy scan for config (decoding-sdk)
+  uses: aquasecurity/trivy-action@0.20.0
+  with:
+    scan-type: 'config'
+    scan-ref: './decoding-sdk'
+    format: 'json'
+    output: 'trivy-config.json'
+    severity: 'CRITICAL,HIGH'
+\end{lstlisting}
+
+\subsection{Dependency and Filesystem Scanning}
+For the development branch, Trivy performs a filesystem scan (\texttt{scan-type: fs}) on the application source to detect vulnerabilities in dependencies before containerisation.
+
+\begin{lstlisting}[style=commandstyle, caption={Filesystem Vulnerability Scanning (Development)}, label={lst:trivy_fs}]
+- name: Trivy scan for filesystem
+  if: github.ref_name == 'jiaqi-development'
+  uses: aquasecurity/trivy-action@0.20.0
+  with:
+    scan-type: 'fs'
+    scan-ref: './decoding-sdk/src'
+    format: 'json'
+    output: 'trivy-dev.json'
+    severity: 'CRITICAL,HIGH'
+\end{lstlisting}
+
+\subsection{Container Image Scanning}
+For production releases, Trivy performs a container image scan (\texttt{scan-type: image}) on the built image. This ensures vulnerabilities in both operating system packages and application dependencies are detected before deployment.
+
+\begin{lstlisting}[style=commandstyle, caption={Container Image Vulnerability Scanning (Production)}, label={lst:trivy_image}]
+- name: Trivy image scan for server
+  if: github.ref_name == 'jiaqi-production'
+  uses: aquasecurity/trivy-action@0.20.0
+  with:
+    scan-type: 'image'
+    image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-server:latest
+    format: 'json'
+    output: 'trivy-prod-server.json'
+    severity: 'CRITICAL,HIGH'
+\end{lstlisting}
+
+\subsection{Scan Result Processing}\label{chap:markdown_conversion_implementation}
+To improve readability, Trivy JSON results are converted into SARIF (Figure \ref{fig:trivy_sarif}) and Markdown (Figure \ref{fig:trivy_markdown}) formats. SARIF allows GitHub to highlight vulnerabilities directly in the ``Security'' tab, while the Markdown report provides a human-readable summary with vulnerability descriptions and recommended fixes. These outputs are packaged into a ZIP file and stored as workflow artifacts in GitHub Actions, which can be downloaded from the workflow run for review.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/trivy_sarif.png}
+    \caption{Trivy Scan Results in SARIF Format}
+    \label{fig:trivy_sarif}
+\end{figure}
+
+Table conversion is handled by a custom script (\texttt{.github/scripts/trivy-json-to-table\\.py}) which parses outputs, filters findings to CRITICAL and HIGH severities, sorts them by severity, and renders structured tables. Refer to Appendix \ref{app:conversion_script} for the Markdown conversion script. 
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/trivy_markdown.png}
+    \caption{Trivy Scan Results in Markdown Format}
+    \label{fig:trivy_markdown}
+\end{figure}
+
+Vulnerability IDs are linked directly to CVE documentation via the \texttt{PrimaryURL} field, giving developers immediate access to mitigation details (Figure \ref{fig:cve_details}).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1.0\textwidth]{figures/cve_details.png}
+    \caption{CVE Documentation and Mitigation Guidance}
+    \label{fig:cve_details}
+\end{figure}
+
+\section{Container Image Build and Publishing}
+\subsection{Docker Image Build}
+Application components are containerised using Docker to ensure portability and consistency across environments. Docker Buildx caching (\texttt{cache-from:}, \texttt{cache-to:}) is used to reduce build time and avoid redundant builds by reusing previously built layers.
+
+\begin{lstlisting}[style=commandstyle, caption={Docker Image Build Configuration Using GitHub Actions}, label={lst:docker_build}]
+      - name: Build server image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./decoding-sdk/src
+          file: ./decoding-sdk/src/server/Dockerfile
+          push: false # do not push to registry yet
+          load: true  # load into local daemon for push later
+          tags: ${{ steps.meta-server.outputs.tags }}
+          labels: ${{ steps.meta-server.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+\end{lstlisting}
+
+\section{GitOps Deployment Implementation}\label{chap:deployment_implementation}
+The application deployment is implemented using a GitOps approach with Argo CD, where Kubernetes manifests are stored in a Git repository and automatically synchronised with the cluster. In this setup, deployments are primarily triggered through Git commits instead of manual commands.
+
+\subsection{Helm Chart Structure}
+Helm is used to define and manage Kubernetes resources through templated configurations. Helm charts as shown in Figure \ref{fig:helm_structure}, contain all the components required for the ASR system, including the server, Worker Manager, and Worker pods.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.5\textwidth]{figures/helm_structure.png}
+    \caption{Folder Structure for Helm Chart}
+    \label{fig:helm_structure}
+\end{figure}
+
+Environment-specific configurations are separated into different values files such as \texttt{values-dev.yaml} and \texttt{values-prod.yaml}. This enables the same Helm templates to be reused across different environments while applying different configurations. Key configurations defined in the values files include:
+\begin{itemize}
+    \item Namespace settings
+    \item Container image repositories and tags
+    \item Resource allocations (CPU and memory)
+    \item Service configurations
+    \item Optional features through configurable parameters such as metadata archival
+\end{itemize}
+
+More details of the \texttt{values.yaml} configuration can be found in Appendix \ref{app:helm_config}. For testing or debugging purposes, the Helm chart can also be deployed manually using \texttt{helm install asr-dev ./decoding-sdk/helm-chart -f values-dev.yaml} or updated using \texttt{helm upgrade asr-dev ./decoding-sdk/helm-chart -f values-dev.yaml}. However, in this project, manual Helm deployment is not the primary approach, as deployment is automated using Argo CD.
+
+\subsection{Argo CD Implementation}
+To set up Argo CD, the official installation manifest is applied to a dedicated \texttt{argocd} namespace using \texttt{kubectl apply -n argocd -f https://raw.githubusercontent.com/arg\\-oproj/argo-cd/stable/manifests/install.yaml}. After installation, Argo CD creates a default administrative account with the username \texttt{admin}. The initial password is automatically generated during deployment and stored as a Kubernetes Secret named \texttt{argocd-initial-admin-secret} within the \texttt{argocd} namespace. The password can be retrieved using \texttt{kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}'}. Since the retrieved value is Base64-encoded, it must be decoded before use.
+
+Once Argo CD has been successfully set up, the ASR system is deployed using Argo CD Applications (\texttt{asr-dev} and \texttt{asr-prod}), which continuously monitor the Git repository and synchronise the Kubernetes cluster to match the declared desired state. Each application tracks the Helm chart located at \texttt{decoding-sdk/helm-chart} in its corresponding Git branch: \texttt{jiaqi-development} for development and \texttt{jiaqi-production} for production.
+
+To register the application with Argo CD, the application resource is applied via \texttt{kubectl apply -f asr-dev-application.yaml -n argocd}. Once created, Argo CD begins monitoring the specified repository and branch. By enabling automated synchronisation (Code \ref{lst:argo_sync}), the system removes the need for manual intervention. The \texttt{prune} and \texttt{selfHeal} flags ensure that any orphaned resources are cleaned up and that manual changes made directly to the cluster are automatically overwritten by the source of truth in Git.
+
+\begin{lstlisting}[style=commandstyle, caption={Sync Policy Defined in Argo CD Application Manifests}, label={lst:argo_sync}]
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+\end{lstlisting}
+
+To access the Argo CD UI, this project uses port forwarding from the local machine to the Argo CD server running in the Kubernetes cluster. This is achieved with the command \texttt{kubectl port-forward svc/argocd-server -n argocd 8080:443}. Figure \ref{fig:argocd_dashboard} illustrates the Argo CD dashboard with application health and resource synchronization status.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/argocd_dashboard.png}
+    \caption{Argo CD Dashboard Showing Cluster Health}
+    \label{fig:argocd_dashboard}
+\end{figure}
+
+\subsection{Argo CD Image Updater Integration}
+Argo CD Image Updater (AIU) is used to automate container image updates by monitoring the container registry (e.g., GHCR). With the write-back method set to \texttt{method: argocd}, image updates are written directly to the Argo CD Application instead of the Git repository. To deploy AIU, run \texttt{kubectl apply -f asr-image-updater.yaml -n argocd}.
+
+\begin{lstlisting}[style=commandstyle, caption={Argo CD Image Updater YAML}, label={lst:aiu_yaml}]
+apiVersion: argocd-image-updater.argoproj.io/v1alpha1
+kind: ImageUpdater
+metadata:
+  name: asr-applications
+  namespace: argocd
+spec:
+  writeBackConfig:
+    method: argocd
+  applicationRefs:
+    - namePattern: "asr-prod"
+      useAnnotations: true
+    - namePattern: "asr-dev"
+      useAnnotations: true
+\end{lstlisting}
+
+For future stable releases or production, AIU can use \texttt{method: git} to record every deployed image version in the Git repository. Git records when and which image versions were deployed, allowing easy rollbacks by reverting commits, which Argo CD then automatically synchronises with the cluster.
+
+\subsection{Progressive Deployment with Argo Rollouts}
+Progressive deployment is implemented in the Helm chart by conditionally rendering either a standard Kubernetes Deployment for the dev branch or an Argo Rollouts rollout for the prod branch. To install Argo Rollouts in the cluster, execute \texttt{kubectl create namespace argo-rollouts}, followed by \texttt{kubectl apply -n argo-rollouts -f https://github.com/argoproj/argo-rollouts/releases/latest/downl-\\oad/install.yaml}.
+
+Canary deployment can be enabled in the Helm value file as shown in Code \ref{lst:canary_config}. Once enabled, Helm renders a Rollout resource, and Argo Rollouts manages traffic shifting to control the gradual release of new versions.
+
+\begin{lstlisting}[style=commandstyle, caption={Argo Rollout Resource Definition for Canary Deployment}, label={lst:canary_config}]
+    canary:
+      enabled: true
+      stableIngressName: asr-server-stable
+      steps:
+        - setWeight: 20
+        - pause: { duration: 5m }
+        - setWeight: 50
+        - pause: { duration: 5m }
+        - setWeight: 100
+\end{lstlisting}
+
+Figure \ref{fig:canary_cli} shows the rollout status of the ASR server with the command \texttt{kubectl argo rollouts get rollout nginx-rollout --watch}. Each revision creates a new ReplicaSet to track the specific set of pods associated with that version. The Healthy ReplicaSet (revision 25) has active pods running, while older revisions (24, 23) are ScaledDown, meaning their pods have been terminated according to the rollout strategy. Individual pods under each ReplicaSet represent the running instances of the application. For the current revision, pods are Running with \texttt{ready:1/1}, indicating they are ready to serve traffic.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/canary_cli.png}
+    \caption{Canary Rollout Progress via CLI}
+    \label{fig:canary_cli}
+\end{figure}
+
+To enhance the observability of canary deployments, the Argo CD Rollouts UI Extension is integrated directly into Argo CD UI (Figure \ref{fig:argocd_extension}). This integration provides a unified dashboard to monitor rollout progression, canary weights, and step status alongside standard GitOps health metrics, eliminating the need to switch to the rollout CLI for routine monitoring.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/argocd_extension.png}
+    \caption{Canary Rollout Status on Argo CD UI}
+    \label{fig:argocd_extension}
+\end{figure}
+
+\section{Monitoring and Observability Implementation}
+The monitoring infrastructure is deployed using the \texttt{kube-prometheus-stack} Helm chart managed via Argo CD. To initiate the stack for the first time, the command \texttt{kubectl apply -f monitoring-application.yaml -n argocd} is executed to create the Argo CD Application resource. Once the initial setup is done, Argo CD handles all future updates automatically by syncing with the Git repository, effectively automating the \texttt{helm upgrade} process.
+
+\begin{lstlisting}[style=commandstyle, caption={Argo CD Application Configuration for Monitoring Stack}, label={lst:monitoring_app}]
+    - repoURL: https://prometheus-community.github.io/helm-charts
+      chart: kube-prometheus-stack
+      targetRevision: 82.10.5
+      helm:
+        releaseName: asr-monitoring
+        valueFiles:
+          - $values/decoding-sdk/k8s/monitoring/values-kube-prometheus-stack.yaml
+\end{lstlisting}
+
+\subsection{Metrics Collection with Prometheus}
+Prometheus collects metrics from the ASR server, Argo CD, Argo Rollouts, and the Kubernetes cluster using ServiceMonitors, which define target namespaces, services, and scraping intervals. Argo CD and Argo Rollouts metrics are scraped from their respective namespaces, while the ASR server metrics are collected from the \texttt{asr-server} service when enabled in the Helm chart (Code \ref{lst:servicemonitor}). In addition, the kube-prometheus-stack provides cluster-level metrics, including the API server, kubelet, kube-state-metrics, node-exporter, and other control-plane components.
+
+\begin{lstlisting}[style=commandstyle, caption={ASR Server ServiceMonitor for Prometheus Scraping}, label={lst:servicemonitor}]
+{{- if .Values.asr.server.monitoring.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+...
+  endpoints:
+    - port: http
+      path: {{ .Values.asr.server.monitoring.path }}
+      interval: {{ .Values.asr.server.monitoring.interval }}
+      scrapeTimeout: {{ .Values.asr.server.monitoring.scrapeTimeout }}
+{{- end }}
+\end{lstlisting}
+
+\subsection{Visualising Metrics with Grafana}
+Grafana provides real-time visualisation of metrics collected by Prometheus, allowing us to monitor both application performance and deployment health through a consolidated dashboard. The Grafana UI can be accessed locally using port forwarding: \texttt{kubectl port-forward svc/asr-monitoring-grafana 3000:80 -n monitoring}. Using the default dashboards from the kube-prometheus-stack, cluster-level metrics such as node performance, resource utilisation, and workload status (Figure \ref{fig:grafana_dashboard}), as well as application-level metrics for workloads like the ASR server can be monitored.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/grafana_dashboard.png}
+    \caption{Grafana Dashboard Showing Cluster-level Metrics}
+    \label{fig:grafana_dashboard}
+\end{figure}
+
+
+\section{Dependency Management Automation}
+Dependency updates are automated using Dependabot, configured in \texttt{.github/dependabot.yml} (Code \ref{lst:dependabot}), which resides on the repository’s default branch. The full configuration is provided in Appendix \ref{app:dependabot_script}. In this project, Dependabot targets the \texttt{jiaqi-development} branch and periodically checks for updates to GitHub Actions, Python packages in the ASR server, worker, and worker-manager directories, as well as Docker base images.
+
+During each scheduled run, Dependabot scans for outdated dependencies. When updates are found, it creates a \texttt{dependabot/}-prefixed branch, applies the changes (Figure \ref{fig:dependabot_updates}), and opens a pull request to \texttt{jiaqi-development}. Security updates, however, are triggered automatically whenever vulnerabilities are detected and are not schedule-based. Once merged, the CI/CD pipeline validates the changes and builds a new image for deployment to GHCR.
+
+To reduce pull request noise, updates are grouped by ecosystem \texttt{pip}, \texttt{docker}, and \texttt{github-actions}, allowing related changes to be reviewed together (Figure \ref{fig:dependabot_pr_detail}).
+
+\begin{lstlisting}[style=commandstyle, caption={Dependabot Configuration}, label={lst:dependabot}]
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directories:
+      - "/decoding-sdk/src/server"
+      - "/decoding-sdk/src/worker"
+      - "/decoding-sdk/src/worker_manager"
+    target-branch: "jiaqi-development"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      pip-version:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      pip-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+\end{lstlisting}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/dependabot_pr_detail.png}
+    \caption{Grouped Pull Request Generated by Dependabot with Version Updates}
+    \label{fig:dependabot_pr_detail}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/dependabot_updates.png}
+    \caption{Version Updates Suggested by Dependabot}
+    \label{fig:dependabot_updates}
+\end{figure}
+
+\section{Bitnami Sealed Secrets}
+In this project, sensitive credentials are managed using Bitnami SealedSecrets. Locally, plaintext Secrets (e.g., \texttt{asr-secrets.dev.plain.yaml}, as shown in Code \ref{lst:plain_secret}) are created but never committed to Git. While both plaintext and sealed secrets can be defined in various formats, this project standardises on YAML for consistency and compatibility with Kubernetes.
+
+\begin{lstlisting}[style=commandstyle, caption={Plain Secret Manifest Example}, label={lst:plain_secret}]
+apiVersion: v1
+kind: Secret
+metadata:
+  name: asr-secrets
+  namespace: asr-development
+type: Opaque
+stringData:
+  cookie-secret: "<cookie-secret>"
+  redis-password: "<redis-password>"
+  rabbitmq-password: "<rabbitmq-password>"
+\end{lstlisting}
+
+Plaintext secrets are encrypted into SealedSecret manifests using:
+\begin{verbatim}
+kubeseal --format yaml --namespace asr-development \
+  < decoding-sdk/sealed-secrets/<secret-file>.yaml \
+  > decoding-sdk/sealed-secrets/<secret-file>.yaml
+\end{verbatim}
+The encrypted SealedSecret (Code \ref{lst:sealed_secret}) is then stored in Git. During deployment, apply the SealedSecrets with the command \texttt{helm upgrade --install asr ./decoding-sdk/helm-chart -n asr-development}. The Sealed Secrets controller automatically decrypts them into Kubernetes Secrets in the target namespace, and workloads consume these secrets in their Deployment manifests.
+
+\begin{lstlisting}[style=commandstyle, caption={SealedSecret Manifest Example}, label={lst:sealed_secret}]
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: asr-secrets
+  namespace: asr-development
+spec:
+  encryptedData:
+    cookie-secret: <encrypted-secret>
+    rabbitmq-password: <encrypted-password>
+    redis-password: <encrypted-password>
+  template:
+    metadata:
+      name: asr-secrets
+      namespace: asr-development
+    type: Opaque
+\end{lstlisting}
+
+\section{Metadata Archival to S3}
+Metadata archival is configured via the \texttt{metadataArchival} block in \texttt{values.yaml} files (Code \ref{lst:metadata_val}). To secure the connection to Amazon S3, IAM Roles for Service Accounts (IRSA) is implemented to eliminate the need for static AWS Access Keys which are difficult to manage and pose a security risk if exposed. The implementation is completed through the following steps:
+\begin{enumerate}
+    \item \textbf{IAM Role \& Policy:} An IAM role is created with a specific policy granting \texttt{PutObject} and \texttt{GetObject} permissions for the metadata bucket using \texttt{aws iam create-role --role-name <s3-metadata-role-name> --assume-role-policy-document file://trust-policy.json}
+    \item \textbf{OIDC Trust:} A trust relationship is established between the IAM role and the cluster’s OpenID Connect (OIDC) provider using \texttt{aws eks describe-cluster --name <cluster-name> --query “cluster.identity.oidc.issuer” --output text}
+    \item \textbf{ServiceAccount Mapping:} A Kubernetes ServiceAccount is created and annotated with the IAM role ARN (Code \ref{lst:irsa_sa}).
+    \item \textbf{Pod Configuration:} The worker pods are configured to use this ServiceAccount, allowing the AWS SDK to automatically obtain temporary credentials at runtime for secure access to Amazon S3.
+\end{enumerate}
+
+\begin{lstlisting}[style=commandstyle, caption={Metadata Archival Configuration in Helm Values}, label={lst:metadata_val}]
+metadataArchival:
+  enabled: true
+  s3Bucket: "<s3-bucket-name>"
+  s3Prefix: "metadata/"
+  awsRegion: "<aws-region>"
+  iamRoleArn: "arn:aws:iam::<account-id>:role/<role-name>"
+\end{lstlisting}
+
+\begin{lstlisting}[style=commandstyle, caption={ServiceAccount Configuration with IRSA Annotation}, label={lst:irsa_sa}]
+kind: ServiceAccount
+metadata:
+  name: asr-worker
+  annotations:
+    eks.amazonaws.com/role-arn: {{ .Values.metadataArchival.iamRoleArn | quote }}
+\end{lstlisting}
+
+To support metadata archival, an S3 bucket must be created and accessed using the AWS CLI or AWS Console. A bucket can be created using \texttt{aws s3 mb s3://<s3-bucket-name>}. Once configured, the contents of the bucket can be viewed using \texttt{aws s3 ls s3://<s3-bucket-name>} or directly on the AWS console (Figure \ref{fig:s3_metadata}).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/s3_metadata.png}
+    \caption{Transcription Metadata Successfully Stored in Amazon S3}
+    \label{fig:s3_metadata}
+\end{figure}
+
+\section{Infrastructure Provisioning on AWS}
+The cloud infrastructure supporting the ASR deployment is provisioned manually on AWS using a combination of the AWS Management Console and the AWS CLI. The core architecture leverages a managed Amazon EKS cluster to orchestrate the decoupled services, with the primary resources and their respective roles summarised in Table \ref{tab:eks_resources}. To enable automated scaling and resource monitoring, the Metrics Server add-on is initialised directly via the AWS CLI: \texttt{aws eks create-addon --cluster-name <cluster-name> --addon-name metrics-server --region <aws-region>}.
+
+\subsection{Horizontal Pod Autoscaling Implementation}
+The ASR system uses a dual-layer autoscaling strategy to maintain performance during transcription spikes while optimising resource usage. The first layer, the Horizontal Pod Autoscaler (HPA), is configured through the autoscaling block in the ASR Helm chart’s \texttt{values.yaml}.
+
+As shown in Code \ref{lst:hpa_val}, parameters such as \texttt{minReplicas}, \texttt{maxReplicas}, and \texttt{targetCPUUtilizationPercentage} are defined. These configurations generate HorizontalPodAutoscaler resources that scale the server Deployment (or Rollout). The Metrics Server is required to expose CPU metrics for HPA operation.
+
+HPA is applied only to the server component. Worker scaling is managed separately by the \texttt{worker-manager-monitor}, which dynamically adjusts the worker StatefulSet replicas based on workload signals, avoiding conflicts between multiple scaling mechanisms.
+
+\begin{lstlisting}[style=commandstyle, caption={HPA Configuration in values.yaml}, label={lst:hpa_val}]
+asr:
+  server:
+    autoscaling:
+      enabled: true
+      minReplicas: 1
+      maxReplicas: 10
+      targetCPUUtilizationPercentage: 75
+\end{lstlisting}
+
+\subsection{Testing Horizontal Pod Autoscaling}
+To verify the scaling behavior of the HPA, a load test was conducted using \texttt{k6}. A custom load-testing script, \texttt{asr-ws-load.js}, was utilized to simulate concurrent client requests to the ASR WebSocket endpoint. The test was executed with the following command to simulate a high-concurrency environment:
+
+\begin{verbatim}
+k6 run -e WS_URL=ws://<endpoint>/dev/client/ws/speech \
+       -e VUS=80 \
+       -e DURATION=180s \
+       -e SEND_INTERVAL_MS=10 \
+       -e AUDIO_CHUNK_BYTES=16000 \
+       scripts/k6/asr-ws-load.js
+\end{verbatim}
+
+By systematically increasing the number of Virtual Users (VUs), the audio chunk size, and the transmission frequency, a significant CPU load was generated. This allowed for the observation of the HPA controller as it dynamically adjusted the replica count of the ASR worker pods in response to real-time resource consumption.
+
+During the load test, the HPA dynamically scales pod replicas in response to increased workload. As illustrated in Figure \ref{fig:load_test}, the number of pods rises at the start of the test, confirming that autoscaling works as intended.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/load_test.png}
+    \caption{Pod Scaling Behaviour under HPA during Load Testing}
+    \label{fig:load_test}
+\end{figure}
+
+
+\subsection{Cluster Autoscaler Implementation}
+The second layer, Cluster Autoscaler (CA), is deployed as a separate Helm release using the official Kubernetes autoscaler chart via \texttt{helm repo add autoscaler https://kubernetes.github.io/autoscaler}.
+
+CA manages the underlying EC2 infrastructure by configuring \texttt{ca-values.yaml} with the EKS cluster name and region. The ServiceAccount is annotated with an IRSA role to grant resize permissions, and managed node groups are labeled with \texttt{k8s.io/cluster-autoscaler/enabled: true} and \texttt{k8s.io/cluster-autoscaler/<cluster-name>: owned} to allow CA to discover and manage authorized instances.
+
+\begin{lstlisting}[style=commandstyle, caption={Cluster Autoscaler Configuration and Installation}, label={lst:ca_config}]
+autoDiscovery:
+  clusterName: <cluster-name>
+  enabled: true
+awsRegion: <aws-region>
+rbac:
+  serviceAccount:
+    create: true
+    name: cluster-autoscaler
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam:::<account-id>:role/<role-name>
+\end{lstlisting}
+
+To install CA using the custom values file, run: \texttt{helm upgrade --install cluster-autoscaler autoscaler/cluster-autoscaler -n kube-system -f ca-values.yaml}.
+
+\subsection{Testing Cluster Autoscaler}
+The Cluster Autoscaler’s behavior was validated by observing the cluster’s response to resource saturation:
+
+\begin{itemize}
+    \item \textbf{Initial Constraint:} The cluster started with one t3.medium and one t3.xlarge instance. High-resource pods like \texttt{asr-worker-statefulset-1} initially entered a Pending state due to failed scheduling from insufficient CPU and memory (Figures \ref{fig:eks_nodes}, \ref{fig:pending_pods}, \ref{fig:failed_scheduling_event}).
+    
+    \item \textbf{Infrastructure Expansion:} CA detected the unschedulable pods and automatically provisioned additional EC2 instances.
+    
+    \item \textbf{Deployment Stability:} The cluster scaled to three t3.xlarge and two t3.medium instances, allowing all ASR services in the \texttt{asr-development} namespace to reach Running status (Figures \ref{fig:scaled_nodes}, \ref{fig:running_pods}).
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/eks_nodes.png}
+    \caption{Initial EKS Node Capacity}
+    \label{fig:eks_nodes}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/pending_pods.png}
+    \caption{Pending ASR Workloads due to Insufficient Resources}
+    \label{fig:pending_pods}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/failed_scheduling_event.png}
+    \caption{Failed Scheduling Event Detail for asr-worker Pod}
+    \label{fig:failed_scheduling_event}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/scaled_nodes.png}
+    \caption{Scaled EKS Cluster Capacity after Autoscaler Intervention}
+    \label{fig:scaled_nodes}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/running_pods.png}
+    \caption{Successful Scheduling and Execution of all ASR Pods}
+    \label{fig:running_pods}
+\end{figure}

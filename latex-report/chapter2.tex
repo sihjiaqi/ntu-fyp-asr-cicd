@@ -1,0 +1,329 @@
+\section{Distributed and Decoupled System Architecture}
+\subsection{From Tightly Coupled to Decoupled Design}
+The original ASR system used a tightly-coupled architecture, where the master pod communicated directly with worker pods via synchronous WebSocket connections, forwarding audio data for transcription \cite{edmund_ntu}. While this design allowed a simple initial implementation, it introduced several limitations.
+
+Application state, including transcription progress and worker status, was stored within service instances, creating a single point of failure. Any pod failure could result in data loss and task restarts. In addition, synchronous communication made the system sensitive to network disruptions and resource issues, interrupting transcription tasks, while the single master pod served as a central dependency, further increasing the risk of system-wide failures.
+
+To address these issues, a decoupled design was proposed by Edmund, where components communicate asynchronously, and externalise state management using services such as Redis for in-memory storage and RabbitMQ for task messaging including transcription progress, job queues, and intermediate data. This reduces interdependencies, improves fault tolerance, and allows worker pods to scale elastically based on system load \cite{edmund_ntu}.
+
+\subsection{Message-Oriented Middleware (RabbitMQ)}
+RabbitMQ is a message broker that enables reliable communication between different system components through message queues \cite{geeks_rabbitmq}. As shown in Figure \ref{fig:rabbitmq_workflow}, messages produced by a sender are first sent to an exchange, which routes them to appropriate queues based on predefined rules such as routing keys and binding patterns. These messages are then stored in queues until they are processed by consumers. Upon receiving a message, the consumer sends an acknowledgement back to RabbitMQ to confirm successful processing. If no acknowledgement is received within a specified time, RabbitMQ automatically requeues and resends the message to another healthy consumer, ensuring that messages are not lost and are processed reliably \cite{javaguides_rabbitmq}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.4\textwidth]{figures/rabbitmq_workflow.png}
+    \caption{RabbitMQ Workflow [\protect\cite{javaguides_rabbitmq}]}
+    \label{fig:rabbitmq_workflow}
+\end{figure}
+
+\subsection{Distributed State Management (Redis)}
+Redis (Remote Dictionary Server) is a high-performance, in-memory database commonly used to store application state or session data, offering fast data access and low-latency performance \cite{geeks_redis}. In the decoupled ASR system, Redis can be used to store and quickly provide audio processing states or intermediate results between independent service components, enabling fast communication without tight coupling \cite{edmund_ntu}.
+
+\section{Containerisation and Kubernetes-Oriented Deployment}
+\subsection{Containerisation Concepts}
+Containerisation packages an application with its dependencies and configuration into a portable, self-contained unit called a container \cite{aws_containers}. Containers are lightweight and consistent, enabling applications to run reliably across different environments. By isolating applications while sharing the host operating system kernel, they improve deployment efficiency, security, and resource utilisation, forming a key foundation for modern DevOps and cloud-native architectures \cite{ibm_containers}.
+
+\subsection{Docker}
+Building on containerisation, Docker provides a platform for packaging, deploying, and running applications in containers. Docker images are defined by Dockerfiles, where each instruction creates a separate image layer \cite{docker_overview}. 
+
+Docker leverages a layer caching mechanism, where previously built layers are reused if the corresponding instructions and files remain unchanged. This significantly improves build efficiency, reduces resource usage, and speeds up development. When changes are introduced to a layer, Docker invalidates the cache for that layer and rebuilds it along with all subsequent layers to ensure consistency \cite{docker_cache}. In addition, cached layers can be reused from previously built images using \texttt{--cache-from}, including those stored in remote registries, further optimising build performance in CI/CD workflows.
+
+Figure \ref{fig:docker_architecture} shows the Docker workflow, where the client interacts with the daemon via a REST API to build, run, and pull images as containers. Built images can be stored in registries like Docker Hub or GHCR\cite{docker_overview}, allowing CI/CD pipelines to automatically pull and deploy them to the target environment.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figures/docker_architecture.png}
+    \caption{Docker Architecture}
+    \label{fig:docker_architecture}
+\end{figure}
+
+\subsection{Kubernetes}
+Before Kubernetes (K8s), tools like Docker and Swarm handled container packaging but struggled with large-scale deployments and manual management of failures, updates, and traffic.
+
+K8s addresses these issues by automating deployment, scaling, and management of containerised applications. It schedules containers across nodes for optimal resource utilisation, handles failed containers, controls rollouts and rollbacks, and supports horizontal scaling with load balancing \cite{geeks_k8s}. 
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figures/k8s_architecture.png}
+    \caption{Kubernetes Architecture [\protect\cite{stackstate_k8s_reasons}]}
+    \label{fig:k8s_architecture}
+\end{figure}
+
+Figure \ref{fig:k8s_architecture} shows the core components of K8s such as:
+\begin{itemize}
+    \item \textbf{Pods:} The smallest deployable units in Kubernetes, consisting of one or more containers. 
+    \item \textbf{Node:} A machine that runs applications in the cluster. Each node provides the necessary computing resources such as container runtime, Kubelet (agent) and Kube-proxy (networking).
+    \item \textbf{Service:} An abstraction that enables communication between pods and makes them accessible internally or externally. They assign a stable IP address and often act as load balancers, routing traffic to the correct pods and balancing load across multiple pods. 
+    \item \textbf{Cluster:} A cluster consists of a master (control plane) and worker nodes. The master schedules and orchestrates, while workers run containers and handle application workloads.
+\end{itemize}
+
+\subsection{Namespace}
+In Kubernetes, namespaces provide logical isolation by partitioning cluster resources into separate environments. They allow multiple applications and teams to share the same cluster without conflict by defining distinct scopes for resources and access control. This is especially useful for multi-environment setups such as development, staging, and production \cite{medium_namespaces}.
+
+\subsection{Helm}
+Helm is a package manager for Kubernetes that simplifies the deployment and management of applications within a cluster. It allows users to define, install, and upgrade applications using Helm Charts \cite{geeks_helm}. Two key files in a chart include:
+\begin{itemize}
+    \item \textbf{Chart.yaml:} Contains metadata about the chart including its name, version, and dependencies.
+    \item \textbf{Values.yaml:} Defines configurable values for templates, which can be overridden during installation. For example, a pod template can use \texttt{{{ .Values.image.tag }}} to set the container image \cite{medium_helm_values}.
+\end{itemize}
+
+\subsection{Horizontal Pod Autoscaler} \label{sec:hpa_definition}
+Horizontal Pod Autoscaler (HPA) is a Kubernetes mechanism that automatically scales the number of pod replicas based on resource utilisation \cite{k8s_hpa_docs}. As illustrated in Figure \ref{fig:hpa_process}, the HPA operates through a continuous control loop \cite{alex_xu_hpa}:
+
+\begin{enumerate}
+    \item \textbf{Metric Querying:} The HPA controller periodically queries the Metrics Server via the Kubernetes API Server to retrieve resource utilisation data for the targeted pods.
+    \item \textbf{Calculation:} It calculates the required number of replicas by comparing the current utilisation against the target values defined by the administrator.
+    \item \textbf{Replica Update:} The controller updates the replica count in the Deployment or ReplicaSet resource.
+    \item \textbf{Provisioning:} The ReplicaSet then provisions the desired pods, ensuring the application scales out to handle increased load or scales in to conserve resources.
+\end{enumerate}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.6\textwidth, height=0.8\textheight, keepaspectratio]{figures/hpa_process.png}
+    \caption{Horizontal Pod Autoscaling Process [\protect\cite{alex_xu_hpa}]}
+    \label{fig:hpa_process}
+\end{figure}
+
+\subsection{Cluster Autoscaler} \label{sec:cluster_autoscaler}While HPA manages the scaling at the application level by adding or removing pods, Cluster Autoscaler (CA) manages the underlying infrastructure by adjusting the size of the Kubernetes cluster itself \cite{aws_eks_autoscaler}. This is critical when existing nodes lack sufficient resources to host new pods. The workflow shown in the diagram includes:
+
+\begin{itemize}
+    \item \textbf{Pending Pod Detection:} The Kubernetes Scheduler identifies pods that cannot be scheduled on existing nodes due to resource constraints, marking them as ``Pending''.
+    \item \textbf{Node Request:} The Cluster Autoscaler detects these unschedulable pods and requests additional compute capacity.
+    \item \textbf{Infrastructure Provisioning:} In the context of AWS, the Cluster Autoscaler triggers the EKS Node Group to provision a new EC2 instance \cite{aws_eks_autoscaler}.
+    \item \textbf{Deployment:} Once the new node joins the cluster and becomes ready, the Scheduler places the pending pods onto the newly available resources.
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.6\textwidth]{figures/cluster_autoscaling.png}
+    \caption{Cluster Auto Scaling Process [\protect\cite{alex_xu_hpa}]}
+    \label{fig:cluster_autoscaling}
+\end{figure}
+
+\section{Cloud Infrastructure}
+\subsection{Overview of Cloud Platforms}
+Cloud platforms provide access to computing resources through the internet, allowing users to scale applications without managing physical infrastructure. Among major providers, Amazon Web Services (AWS) is widely used for computing, machine learning, and application deployment \cite{geeks_aws_services}.
+
+\subsection{Amazon Elastic Compute Cloud}
+Amazon EC2 provides on-demand, scalable virtual computing resources. It allows users to launch virtual servers, known as EC2 instances, and configure security, networking, and storage dynamically \cite{aws_ec2_concepts}.
+
+\subsection{Amazon Elastic Kubernetes Service}
+Amazon EKS is a managed Kubernetes service that removes the need to manage the control plane. Node groups can auto-scale based on workload demand using the Kubernetes Cluster Autoscaler (Section \ref{sec:cluster_autoscaler}), adding nodes when pods cannot be scheduled and terminating underutilised nodes to reduce operational costs \cite{aws_eks_whatis}.
+
+In addition, Kubernetes Horizontal Pod Autoscaler (HPA) (Section \ref{sec:hpa_definition}) can be utilised alongside node auto-scaling to dynamically adjust the number of pod replicas for a deployment based on metrics such as CPU utilisation, memory usage, or custom parameters \cite{spacelift_hpa}. By combining HPA with node auto-scaling, Amazon EKS fully automates the scaling of both the application pods and the underlying compute resources.
+
+\subsection{Amazon Identity and Access Management}
+IAM is an AWS security service that controls access to cloud resources. Administrators create users, roles, and policies to define fine-grained permissions following the principle of least privilege \cite{aws_iam_intro}.
+
+\subsection{Amazon Virtual Private Cloud}
+Amazon VPC enables users to create a logically isolated network within AWS. Users can define IP address ranges, subnets, routing tables, and security rules to manage traffic between resources and external networks. By isolating workloads and controlling inter-service communication, VPC enhances both the security and reliability of applications deployed within the AWS environment \cite{aws_vpc_whatis}.
+
+\subsection{Storage Services}
+\subsubsection{Amazon Simple Storage Service}
+Amazon S3 is a highly durable, scalable object storage service for storing and retrieving large volumes of data. Objects are stored in buckets, secured via IAM policies and encryption, making S3 ideal for critical metadata like logs, configuration snapshots, and processed results \cite{aws_s3_intro}.
+
+\subsubsection{Elastic File System (EFS)}
+Amazon EFS is a serverless, elastic file storage service providing shared access to multiple compute resources. It scales automatically as files are added or removed, and integrates with Kubernetes via Persistent Volumes which enables containers to mount the same file system \cite{aws_efs_docs}.
+
+\subsubsection{Elastic Block Store (EBS)}
+Amazon EBS provides persistent block-level storage for compute resources such as virtual machines or containers \cite{aws_ebs_docs}. It splits data into uniquely identified blocks that can be accessed individually, acting like a traditional hard drive attached to a compute instance \cite{ibm_block_storage}. This design offers low latency and high performance, making EBS ideal for databases, transactional systems, and workloads that need consistent storage performance. Unlike EFS, EBS is attached to a single instance, ensuring dedicated performance \cite{geeks_ebs_efs}.
+
+\subsubsection{Persistent Volume}
+In Kubernetes, Persistent Volumes (PVs) abstract storage resources, which can be pre-provisioned or dynamically created via a StorageClass \cite{k8s_pv_docs}. PVs provide an abstraction over the underlying storage, so applications can use them without managing infrastructure, and can be backed by EBS, EFS, or local storage \cite{geeks_k8s_volumes}.
+
+\subsubsection{Persistent Volume Claim}
+Persistent Volume Claim (PVC) is an application’s request for storage specifying size and access mode. Kubernetes binds the PVC to a suitable PV, letting developers request storage without managing underlying infrastructure while administrators control provisioning \cite{baeldung_pvc}.
+
+
+\subsubsection{StorageClass}
+StorageClass defines a set of parameters for dynamically provisioning Persistent Volumes, including storage type, access mode, performance characteristics, and provisioner. When a PVC references a StorageClass, Kubernetes automatically creates a PV matching the claim, removing the need for pre-created volumes \cite{slingacademy_storageclass}.
+
+\subsubsection{Static Binding vs Dynamic Binding}
+Figure \ref{fig:pvc_binding} illustrates how a PVC connects a pod to storage in Kubernetes. In static binding, the PVC is matched to an existing PV that has been pre-created by an administrator. In dynamic binding, the PVC references a StorageClass. Kubernetes checks the StorageClass, automatically provisions a new PV using the specified provisioner, and then binds the PVC to this dynamically created volume. This allows applications to request storage without needing pre-existing volumes, while static binding requires manual PV setup.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.5\textwidth]{figures/pvc_binding.png}
+    \caption{PVC Binding Process in Kubernetes [\protect\cite{medium_pv_pvc_sc}]}
+    \label{fig:pvc_binding}
+\end{figure}
+
+\section{Continuous Integration and Continuous Deployment}
+Continuous Integration and Continuous Deployment (CI/CD) automates building, testing, and releasing software. As shown in Figure \ref{fig:cicd_pipeline}, pipelines take code changes, build the application, run tests, and deploy to production, reducing manual effort and speeding delivery.
+
+In CI, developers frequently merge code into a shared repository, and automated pipelines detect errors early to ensure smooth integration. CD extends CI by automatically deploying code to production once tests pass, enabling fast, reliable updates \cite{razorops_cicd}.
+
+Before CI/CD, development was slow and fragmented. Developers worked in long-lived feature branches, merges often caused conflicts, and testing and deployment were manual, making releases risky and time-consuming. CI/CD streamlines these processes, allowing teams to deliver updates efficiently and reliably \cite{geeks_cicd_intro}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\textwidth]{figures/cicd_pipeline.png}
+    \caption{CI/CD Pipeline Overview [\protect\cite{razorops_cicd}]}
+    \label{fig:cicd_pipeline}
+\end{figure}
+
+\subsection{Multi-Environment Deployment}
+Multi-environment deployment maintains separate environments to ensure software quality and stability \cite{octopus_multi_env}:
+
+\begin{itemize}
+    \item \textbf{Development:} Isolated space for building, experimenting, and unit testing new features without affecting other systems.
+    
+    \item \textbf{Staging:} Mirrors production for integration, performance, and User Acceptance Testing (UAT) before release.
+    
+    \item \textbf{Production Environment:} Live environment running the stable application with careful monitoring and change management for reliability.
+\end{itemize}
+
+Isolating changes helps detect issues early without impacting end users \cite{arcgis_env_isolation}.
+
+\subsection{CI/CD Tools}
+\subsubsection{Jenkins}
+Jenkins is an open-source automation server used for CI/CD pipelines. It automates tasks like building, testing, and deploying applications through Jenkinsfiles, which can be written in declarative or scripted formats. Jenkins supports extensive third-party integrations via plugins, making it ideal for complex workflows and legacy systems \cite{javacodegeeks_jenkins_gh}. However, it requires self-hosting and infrastructure management, leading to higher maintenance overhead.
+
+\subsubsection{GitHub Actions}
+GitHub Actions is a CI/CD platform integrated into GitHub, allowing developers to automate workflows using YAML files stored in repositories. It offers triggers like code commits or pull requests and provides reusable actions from a marketplace. With cloud-hosted runners, GitHub Actions eliminates infrastructure management, making it a convenient choice for teams using GitHub for version control \cite{spacelift_gh_vs_jenkins}.
+
+\subsubsection{Comparison of Jenkins and GitHub Actions}
+Jenkins offers high customizability and supports complex workflows, making it suitable for projects that need detailed control over pipelines and infrastructure. In contrast, GitHub Actions focuses on ease of use and integrates seamlessly with GitHub, reducing infrastructure management and simplifying CI/CD. GitHub Actions is ideal for cloud-native workflows, while Jenkins is better for highly customized enterprise environments. The choice depends on project complexity, infrastructure needs, and integration requirements.
+
+\section{GitOps Deployment}
+GitOps is a continuous delivery framework where a Git repository serves as the immutable source of truth for both infrastructure and application states. By declaring system configurations in Git, automated controllers can continuously reconcile the live environment with the desired state. This ensures that any manual drift is automatically corrected and that all environment changes are tracked through Git's version control history \cite{medium_argocd_overview}.
+
+\subsection{ArgoCD}
+Argo CD is a GitOps-based continuous deployment tool for Kubernetes \cite{argocd_install}. It uses a Git repository as the single source of truth and ensures cluster consistency via a continuous Reconciliation Loop \cite{medium_argo_works}:
+\begin{enumerate}
+    \item \textbf{Polling:} Monitors the linked Git repository for new commits or changes to Helm charts and Kubernetes manifests.
+    \item \textbf{Comparison:} Checks the desired state (Git) against the live state (cluster).
+    \item \textbf{Status Reporting:} Flags discrepancies as \texttt{OutOfSync} or failing resources as \texttt{Degraded/Unhealthy}.
+    \item \textbf{Synchronisation:} Updates the cluster to match the repository, resulting in \texttt{Synced} status.
+\end{enumerate}
+
+The Argo CD UI provides real-time, component-level visibility, helping troubleshoot and fix misconfigurations quickly \cite{argocd_docs}.
+
+\subsection{Argo Image Updater}
+Argo Image Updater (AIU) is a tool that automates the updating of container image versions for applications managed by Argo CD \cite{argocd_updater_docs}. As illustrated in Figure \ref{fig:image_updater}, AIU continuously monitors container registries for new image tags and updates the corresponding image references in the Git repository when newer versions become available. Argo CD then detects the changes and synchronises the updated application with the Kubernetes cluster, reducing manual intervention and ensuring that deployments use the latest stable images \cite{infracloud_gitops_update}.
+
+AIU supports two update methods \cite{argocd_update_methods}:
+
+\begin{itemize}
+    \item \textbf {\texttt{argocd}:} Updates the live application in the cluster immediately.
+    \item \textbf {\texttt{git}:} Updates manifests in Git, keeping it as the source of truth.
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figures/image_updater.png}
+    \caption{Image Update Process using Argo CD Image Updater}
+    \label{fig:image_updater}
+\end{figure}
+
+\subsection{Argo Rollouts}
+Argo Rollouts extends Kubernetes deployments with progressive delivery strategies like Blue-Green and Canary \cite{argo_rollouts_docs}. Further explanations on each deployment method are provided in Section \ref{sec:deployment_strategies} (\nameref{sec:deployment_strategies}).
+
+In practice, a Rollout is defined in a YAML manifest that replaces the standard Deployment object. This manifest allows for fine-grained control over traffic shifting and automated analysis. For instance, a rollout can be configured with specific ``Pause'' durations (e.g., 5 minutes) at certain traffic weights or set to wait indefinitely for a manual signal from an operator before proceeding \cite{argo_rollouts_canary}. 
+By connecting to Prometheus, Argo Rollouts can automatically “Abort” a deployment if it detects a spike in error rates or high latency, instantly reverting the cluster to the last known stable version \cite{argo_rollouts_prometheus}.
+
+To manage these complex transitions, Argo Rollouts provides a dedicated dashboard. This UI offers a real-time, visual representation of the rollout’s progression, showing the current weight of traffic, the status of active pods, and the results of any automated analysis \cite{devopscube_argo_rollouts}.
+
+
+\subsection{Deployment Strategies}\label{sec:deployment_strategies}
+\subsubsection{Canary Deployment} \label{sec:canary_deployment}
+Canary deployment introduces a new version to a small subset of users or traffic before proceeding with a full-scale rollout. By monitoring real-time performance and error rates during this initial phase, developers can validate the stability of a release in a production environment. If health criteria are met, the rollout continues, otherwise an immediate rollback occurs \cite{aviator_blue_green}.
+
+As illustrated in Figure \ref{fig:deployment_strategies}, a typical canary process managed by Argo Rollouts follows a structured sequence of traffic shifting and validation \cite{argo_rollouts_canary}:
+
+\begin{enumerate}
+    \item \textbf{Initial Shift:} A small fraction of traffic is routed to the new ``Canary'' version to collect baseline metrics and monitor for immediate errors.
+    \item \textbf{Incremental Promotion:} After a successful pause or automated analysis via Prometheus, traffic is increased in predefined stages, exposing the version to a wider load and more diverse user requests.
+    \item \textbf{Final Cutover:} Once the new version is proven stable at 100\% traffic, the old ReplicaSet is scaled down, and the new version becomes the new ``Stable'' baseline.
+\end{enumerate}
+
+\subsubsection{Blue-Green Deployment} \label{sec:bluegreen_deployment}
+A Blue-Green Deployment is a release strategy that utilises two identical cloud environments: “Blue” (current stable production environment) and “Green” (new version awaiting release). This method ensures high availability and near-zero downtime, as it allows for a complete switch rather than a gradual shift \cite{ibm_blue_green}. When managed by Argo Rollouts, the Blue-Green deployment process follows a structured lifecycle to ensure zero-downtime updates \cite{aviator_blue_green}:
+
+\begin{enumerate}
+    \item \textbf{Stable State:} Initially, the Argo Rollouts controller routes 100\% of production traffic to the \texttt{Blue} environment through an Active Service. In a standard configuration with three replicas, all three pods run the verified production version.
+    
+    \item \textbf{Preview State:} Upon triggering an update, Argo creates a parallel \texttt{Green} environment. It deploys the specified number of new replicas (e.g., 3 pods) and connects them to a separate Preview Service. This allows developers to perform smoke tests or manual verification on the new version without impacting live users.
+    
+    \item \textbf{Promotion \& Cutover:} Once the new version is verified, the rollout is ``Promoted''. Argo dynamically updates the Active Service selector to point to the \texttt{Green} pods, resulting in an instantaneous cutover of production traffic.
+    
+    \item \textbf{Decommissioning:} After the switch is successful and stable, the controller scales down the old \texttt{Blue} replicas to zero, freeing up cluster resources. If an issue is detected immediately after cutover, the controller can flip the service selector back to the old version for an instant rollback.
+\end{enumerate}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1.0\textwidth, height=0.8\textheight, keepaspectratio]{figures/deployment_strategies.png}
+    \caption{Canary vs Blue-Green Deployment Strategies [\protect\cite{argo_rollouts_canary}]}
+    \label{fig:deployment_strategies}
+\end{figure}
+
+\section{Security Practices}
+\subsection{Trivy (Vulnerability Scanning)}
+Trivy identifies vulnerabilities across OS packages and dependencies \cite{aquasec_trivy}. Some of the primary scan types are:
+\begin{itemize}
+    \item\textbf{Filesystem Scan:} Analyses source code and dependency manifests (e.g., \texttt{requirements.txt}, \texttt{package.json}) to detect known vulnerabilities in application libraries before container images are built.
+    
+    \item\textbf{Image Scan:} Inspects container images post-build to identify vulnerabilities in base OS packages and installed dependencies, preventing insecure images from being pushed to the container registry.
+    
+    \item\textbf{Config Scan:} Evaluates Kubernetes manifests, Helm charts, and Dockerfiles for misconfigurations, such as overly permissive access controls or insecure network settings that could lead to unauthorised access.
+    
+    \item\textbf{Secret Scan:} Automatically detects accidentally exposed credentials, such as API keys, tokens, and passwords, within the codebase or configuration files to prevent credential leakage.
+\end{itemize}
+
+\subsection{GitHub Dependabot (Dependency Management)}
+Modern software projects rely heavily on third-party libraries, which can introduce security vulnerabilities, compatibility issues, and maintenance challenges. Dependabot automates the maintenance of these dependencies by cross-referencing the project’s dependency graph with the GitHub Advisory Database \cite{medium_dependabot}. Dependabot provides three core functionalities to ensure the ASR system's dependencies remain secure and up-to-date \cite{dependabot_quickstart}:
+
+\begin{itemize}
+    \item\textbf{Dependabot Alerts:} Provides immediate notifications when a library utilised within the project is flagged with a new Common Vulnerabilities and Exposures (CVE) identifier.
+    
+    \item\textbf{Dependabot Security Updates:} Automatically generates Pull Requests to upgrade vulnerable packages to the minimum secure version required to mitigate risks.
+    
+    \item\textbf{Dependabot Version Updates:} Periodically updates libraries to the latest stable releases to ensure long-term compatibility and benefit from recent bug fixes. This process is managed via the \texttt{dependabot.yml} configuration file \cite{dependabot_options}.
+\end{itemize}
+
+\subsection{Bitnami Sealed Secrets (Encrypted Secret Management)}
+Standard Kubernetes Secrets are only Base64 encoded, making them insecure for storage in version control. Sealed Secrets provides a GitOps-compliant solution using asymmetric cryptography \cite{bitnami_sealed_secrets}. As illustrated in Figure \ref{fig:sealed_secret_workflow}, the workflow involves:
+
+\begin{itemize}
+    \item \textbf{Encryption:} The kubeseal utility encrypts a standard Secret into a SealedSecret manifest using a public key. This encrypted file is safe to store in Git.
+    
+    \item \textbf{Decryption:} Once deployed to the cluster, the Sealed Secrets Controller, which holds the corresponding private key automatically decrypts the manifest back into a standard Kubernetes Secret for application use.
+\end{itemize}
+
+This mechanism ensures that sensitive data remains protected even if the repository is compromised or publicly accessible \cite{sighup_sealed_secrets}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.5\textwidth]{figures/sealed_secret_workflow.png}
+    \caption{Sealed Secret Workflow in Flux [\protect\cite{sighup_sealed_secrets}]}
+    \label{fig:sealed_secret_workflow}
+\end{figure}
+
+\section{Monitoring and Observability}
+\subsection{Prometheus (Time-Series Metrics)}
+Prometheus is a cloud-native monitoring and alerting toolkit that aggregates system metrics \cite{geeks_prom_grafana}. Using a pull-based model, it periodically collects metrics from targets via HTTP and stores them in a high-efficiency Time Series Database (TSDB) (Figure \ref{fig:prometheus_arch}).
+
+Prometheus integrates with Kubernetes Service Discovery to automatically identify and monitor newly deployed services and containers. Alerting rules trigger notifications via Alertmanager when conditions (e.g., CPU $>$ 90\%) are met. Metrics can be queried with PromQL and visualised in Grafana \cite{middleware_prometheus_work}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1.0\textwidth, height=0.8\textheight, keepaspectratio]{figures/prometheus_architecture.png}
+    \caption{Prometheus Monitoring Workflow and Architecture [\protect\cite{middleware_prometheus_work}]}
+    \label{fig:prometheus_arch}
+\end{figure}
+
+\subsection{Grafana (Data Visualisation)}
+Grafana is an open-source data visualisation platform for visualising metrics from monitoring systems like Prometheus. It provides real-time dashboards, both customizable and default templates with graphs, heatmaps, and tables. These dashboards help teams monitor performance, identify trends, and quickly diagnose issues in applications and infrastructure \cite{geeks_prom_grafana}.
+
+\section{Summary and Research Gap}
+\subsection{Identified Limitations in Previous Implementations} 
+Edmund’s project decouples the previously tightly coupled ASR application to improve scalability, maintainability, and fault tolerance (Section \ref{sec:system_implementation}) \cite{edmund_ntu}. However, the lack of a comprehensive CI/CD framework and monitoring system limits the operational maturity of the decoupled architecture, leaving a gap in achieving a production-ready end-to-end solution.
+
+Previous work on the SGDecoding Web Portal, such as Andrada’s project \cite{andrada_ntu}, implemented CI/CD with Jenkins and Argo CD, automating building, testing, containerisation, and deployment of frontend and backend services. While effective, Jenkins relies on self-hosted servers and manually managed agents, adding operational overhead and potential failure points. In a decoupled ASR system with frequently updated components, managing Jenkins infrastructure can become cumbersome and disrupt CI processes.
+
+GitHub Actions offers cloud-hosted runners that remove the need for self-managed infrastructure, automatically scale workflow jobs, and store workflows in versioned YAML files alongside the repository, ensuring reproducibility, traceability, and tight Git integration.
+
+Another project by Poh Kai Kiat \cite{poh_ntu}, leveraged modern cloud-native tools including GitOps with Argo CD, Argo Rollouts, Prometheus, and Grafana to improve deployment automation and observability. However, it was built on a tightly coupled ASR system and lacked robust security measures such as automated artifact validation, secret management, and vulnerability scanning. Furthermore, since the project was developed in 2022, many tools and libraries used may have been updated, providing opportunities to adopt updated technologies and best practices in modern CI/CD pipelines.
+
+\input{tables/table1} % Tech Stack
+\input{tables/table2} % Infrastructure Requirements

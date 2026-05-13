@@ -1,0 +1,419 @@
+\renewcommand{\thefigure}{A.\arabic{figure}} % Change format to A.1, A.2, etc.
+\chapter*{Appendix A: Supplementary Configurations and Testing}
+\addcontentsline{toc}{chapter}{Appendix A: Supplementary Configurations and Testing}
+\renewcommand{\thesection}{A.\arabic{section}}
+\setcounter{section}{0}
+
+\section{ASR Application Testing and Validation} \label{app:asr_test_script}
+The ASR system's accessibility and functionality are validated using a Python-based WebSocket client. The following commands demonstrate how to initiate a transcription request for both the Production and Development environments.
+
+\begin{lstlisting}[style=commandstyle, caption=ASR Test Execution (Production Environment)]
+python client3.py -u ws://<ingress-or-elb-host>/client/ws/speech -m "<model-name>" <audio-file-path>
+\end{lstlisting}
+
+\begin{lstlisting}[style=commandstyle, caption=ASR Test Execution (Development Environment)]
+python client3.py -u ws://<ingress-or-elb-host>/dev/client/ws/speech -m "<model-name>" <audio-file-path>
+\end{lstlisting}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/asr_output.png}
+    \caption{Successful ASR Transcription Output and WebSocket Session Logs}
+    \label{fig:asr_output}
+\end{figure}
+
+\section{Local Access and Port-Forwarding Commands} 
+This project utilised the \texttt{kubectl port-forward} mechanism to securely access internal cluster services from a local machine for the purposes of validation, monitoring, and real-time troubleshooting.
+
+\begin{lstlisting}[style=commandstyle, caption=Port-Forwarding Commands for Internal Services]
+# Accessing the Argo CD UI
+# Local Access: https://localhost:8080
+kubectl port-forward svc/argocd-server -n argocd 8080:443
+
+# Accessing the Prometheus Dashboard
+# Local Access: http://localhost:9090
+kubectl port-forward -n asr-monitoring svc/asr-monitoring-kube-promet-prometheus 9090:9090
+
+# Accessing the Grafana Dashboard
+# Local Access: http://localhost:3000
+kubectl port-forward -n asr-monitoring svc/asr-monitoring-grafana 3000:80
+\end{lstlisting}
+
+\section{Helm Chart and Environment Configuration} \label{app:helm_config}
+The Helm chart defines deployment parameters for all ASR components. Environment-specific settings are provided via values files.
+
+\begin{lstlisting}[style=commandstyle, caption=Development Environment Configuration (values-dev.yaml)]
+# Note: This code snippet is an abbreviated excerpt for readability and does not reproduce the full Helm Chart.
+# values-dev.yaml (key deployment settings)
+global:
+  namespace: asr-development
+
+asr:
+  imagePullSecrets:
+    - name: ghcr-pull-secret
+  secrets:
+    existingSecret: "asr-secrets"
+
+  server:
+    replicaCount: 1
+    image:
+      repository: ghcr.io/ntuspeechlab/decoding-sdk-server
+      tag: jiaqi-development   # AIU overwrites with latest matching tag
+    monitoring:
+      enabled: true
+    service:
+      type: NodePort
+      port: 8010
+      targetPort: 8010
+    resources:
+      requests:
+        memory: 256Mi
+        cpu: 100m
+      limits:
+        memory: 512Mi
+        cpu: 500m
+    ...
+
+  worker:
+    replicaCount: 1
+    image:
+      repository: ghcr.io/ntuspeechlab/decoding-sdk-worker
+      tag: jiaqi-development
+    resources:
+      requests:
+        memory: 8Gi
+        cpu: 500m
+      limits:
+        memory: 10Gi
+        cpu: 1000m
+    ...
+
+  workerManager:
+    image:
+      repository: ghcr.io/ntuspeechlab/decoding-sdk-worker-manager
+      tag: jiaqi-development
+    ...
+
+metadataArchival:
+  enabled: true
+  s3Bucket: "jq-fyp-metadata-archive"
+  s3Prefix: "metadata/"
+  awsRegion: "ap-southeast-1"
+  iamRoleArn: "arn:aws:iam::861814105207:role/jq-fyp-s3-metadata-role"
+\end{lstlisting}
+
+\section{GitHub Actions CI/CD Pipeline Configuration} 
+\label{app:gitub_actions_script}
+The Continuous Integration and Continuous Deployment (CI/CD) workflow is defined in a YAML configuration within the \texttt{.github/workflows/} directory. This pipeline automates the entire software delivery lifecycle, including change detection, code linting, security scanning, and container image management.
+
+\begin{lstlisting}[style=commandstyle, caption=CI/CD Pipeline Workflow Implementation]
+# Note: This code snippet is an abbreviated excerpt for readability and does not reproduce the full workflow file.
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - jiaqi-development
+      - jiaqi-production
+    paths:
+      - 'decoding-sdk/src/**'
+      - 'decoding-sdk/helm-chart/**'
+      - '.github/workflows/**'
+      - 'decoding-sdk/**/*.Dockerfile'
+      - 'decoding-sdk/**/Dockerfile'
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ${{ github.repository_owner }}/decoding-sdk
+
+jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      application: ${{ steps.filter.outputs.application }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            application:
+              - 'decoding-sdk/src/**'
+              - 'decoding-sdk/**/Dockerfile'
+              - 'decoding-sdk/**/*.Dockerfile'
+
+  lint:
+    needs: detect-changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install flake8 yamllint
+      # flake8: syntax errors (strict) + complexity/length (continue-on-error)
+      # yamllint: Chart.yaml, values*.yaml, .github/workflows/ (continue-on-error)
+
+  security-scan:
+    needs: lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/setup-trivy@v0.2.5
+      - uses: aquasecurity/trivy-action@0.20.0
+        with:
+          scan-type: config
+          scan-ref: ./decoding-sdk
+          severity: 'CRITICAL,HIGH'
+      - uses: aquasecurity/trivy-action@0.20.0
+        with:
+          scan-type: config
+          scan-ref: ./.github
+          severity: 'CRITICAL,HIGH'
+      - uses: aquasecurity/trivy-action@0.20.0
+        if: github.ref_name == 'jiaqi-development'
+        with:
+          scan-type: fs
+          scan-ref: ./decoding-sdk/src
+          severity: 'CRITICAL,HIGH'
+      # convert JSON -> SARIF; trivy-json-to-table.py -> markdown; upload-artifact
+
+  build:
+    needs: [lint, detect-changes, security-scan]
+    if: github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.application == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # docker/metadata-action@v5 x3: server, worker, worker-manager
+      #   tags: branch ref, sha with branch prefix, latest on both target branches
+      # docker/build-push-action@v5 x3: context ./decoding-sdk/src;
+      #   Dockerfiles: server/, worker/, worker_manager/; push:false, load:true, GHA cache
+      # jiaqi-production only: trivy image scan on each :latest, SARIF + table, artifact
+      - name: Push images
+        run: |
+          {
+            echo '${{ steps.meta-server.outputs.tags }}'
+            echo '${{ steps.meta-worker.outputs.tags }}'
+            echo '${{ steps.meta-manager.outputs.tags }}'
+          } | tr ',' '\n' | while read -r ref; do
+            ref=$(echo "$ref" | xargs)
+            [ -n "$ref" ] && docker push "$ref"
+          done
+\end{lstlisting}
+
+\section{Automated Security Report Processing} \label{app:conversion_script}
+To enhance the usability of security data, a custom Python script was developed to process raw JSON outputs from Trivy. This script filters findings for CRITICAL and HIGH severities and transforms them into structured Markdown tables for immediate review within GitHub Actions.
+
+\begin{lstlisting}[style=commandstyle, caption=Trivy JSON-to-Table Conversion Script]
+# Note: This code snippet is an abbreviated excerpt for readability.
+import json
+import sys
+from pathlib import Path
+import argparse
+
+ALLOWED_SEVERITIES = ("CRITICAL", "HIGH")
+SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
+DEFAULT_SEVERITY = len(SEVERITY_ORDER) + 1
+
+def get_scan_type(source: str) -> str:
+    """
+    Derive scan type from filename: image, config, or fs.
+    """
+    if source.startswith("trivy-prod-"):
+        return "image"
+    if "config" in source:
+        return "config"
+    if "dev" in source:
+        return "fs"
+    return "config"
+
+def _vuln_rows(data: dict, source: str, image: str | None) -> list[dict]:
+    """
+    Extract vulnerability rows.
+    """
+    rows = []
+    for result in data.get("Results", []):
+        target = result.get("Target", source)
+        for vuln in result.get("Vulnerabilities", []):
+            if vuln.get("Severity") not in ALLOWED_SEVERITIES:
+                continue
+            row = {
+                "target": target,
+                "id": vuln.get("VulnerabilityID", "-"),
+                "severity": vuln.get("Severity", "-"),
+                "subject": vuln.get("PkgName", "-"),
+                "fixed": vuln.get("FixedVersion")
+                or (vuln.get("PatchedVersions")[0] if vuln.get("PatchedVersions") else "N/A"),
+                "description": (vuln.get("Title") or vuln.get("Description") or "-")[:80],
+                "url": vuln.get("PrimaryURL", ""),
+            }
+            if image:  # image field is only set for image scans
+                row["image"] = image
+            rows.append(row)
+    return rows
+
+def _misconfig_rows(data: dict, source: str) -> list[dict]:
+    """
+    Extract misconfiguration rows.
+    """
+    rows = []
+    for result in data.get("Results", []):
+        target = result.get("Target", source)
+        for mis in result.get("Misconfigurations", []):
+            if mis.get("Severity") not in ALLOWED_SEVERITIES:
+                continue
+            resolution = mis.get("Resolution", "")
+            if isinstance(resolution, dict):
+                resolution = resolution.get("Text", str(resolution))
+            resolution = str(resolution).strip()
+            rows.append({
+                "target": target,
+                "id": mis.get("ID", "-"),
+                "severity": mis.get("Severity", "-"),
+                "subject": mis.get("Title", "-"),
+                "fixed": resolution[:60] if resolution else "See resolution",
+                "description": (mis.get("Message") or mis.get("Description") or "-")[:80],
+                "url": mis.get("PrimaryURL", ""),
+            })
+    return rows
+
+def process_image_scan(data: dict, source: str) -> list[dict]:
+    image = source.replace("trivy-prod-", "") if source.startswith("trivy-prod-") else ""
+    return _vuln_rows(data, source, image)
+
+def process_config_scan(data: dict, source: str) -> list[dict]:
+    return _misconfig_rows(data, source)
+
+def process_fs_scan(data: dict, source: str) -> list[dict]:
+    rows = _vuln_rows(data, source, None)
+    rows.extend(_misconfig_rows(data, source))
+    return rows
+
+def escape_md(s: str) -> str:
+    if not s:
+        return "-"
+    return str(s).replace("|", "\\|").replace("\n", " ").strip()
+
+def sort_rows(rows, order):
+    rows.sort(key=lambda r: (order.get(r["severity"], DEFAULT_SEVERITY), r["id"]))
+
+# ... table rendering functions omitted for brevity:
+# to_image_scan_table(), to_config_scan_table(), to_fs_scan_table()
+
+def main():
+    parser = argparse.ArgumentParser(description="Convert Trivy JSON to markdown tables")
+    parser.add_argument("--type", choices=("image", "config", "fs"))
+    parser.add_argument("files", nargs="*")
+    args = parser.parse_args()
+
+    image_rows: list[dict] = []
+    config_rows: list[dict] = []
+    fs_rows: list[dict] = []
+
+    for path in args.files:
+        p = Path(path)
+        if not p.exists():
+            print(f"Warning: {path} not found", file=sys.stderr)
+            continue
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            print(f"Warning: could not parse {path}", file=sys.stderr)
+            continue
+
+        source = p.stem
+        scan_type = get_scan_type(source)
+        if scan_type == "image":
+            image_rows.extend(process_image_scan(data, source))
+        elif scan_type == "config":
+            config_rows.extend(process_config_scan(data, source))
+        elif scan_type == "fs":
+            fs_rows.extend(process_fs_scan(data, source))
+
+    sort_rows(image_rows, SEVERITY_ORDER)
+    sort_rows(config_rows, SEVERITY_ORDER)
+    sort_rows(fs_rows, SEVERITY_ORDER)
+
+    # ... summary + markdown output assembly omitted for brevity ...
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+
+\section{Dependabot Configuration} \label{app:dependabot_script}
+
+The following configuration manages automated dependency updates for the \texttt{jiaqi-development} branch. It consolidates updates for GitHub Actions, Python packages, and Docker base images into ecosystem-specific pull requests to maintain security while minimising CI/CD noise.
+
+\begin{lstlisting}[style=commandstyle, caption={Full Dependabot Configuration (dependabot.yml)}]
+version: 2
+updates:
+  # GitHub Actions (workflow dependencies in .github/workflows/*.yml)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "jiaqi-development"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      gha-version:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      gha-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+          
+  # Python dependencies (requirements.txt)
+  - package-ecosystem: "pip"
+    directories:
+      - "/decoding-sdk/src/server"
+      - "/decoding-sdk/src/worker"
+      - "/decoding-sdk/src/worker_manager"
+    target-branch: "jiaqi-development"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      pip-version:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      pip-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  # Docker base images (FROM in Dockerfile)
+  - package-ecosystem: "docker"
+    directories:
+      - "/decoding-sdk/src/server"
+      - "/decoding-sdk/src/worker"
+      - "/decoding-sdk/src/worker_manager"
+    target-branch: "jiaqi-development"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      docker-version:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      docker-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+\end{lstlisting}
